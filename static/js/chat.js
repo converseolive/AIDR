@@ -191,11 +191,13 @@ const PROVIDER_NAMES = {
     gemini: 'Google Gemini',
     ollama: 'Ollama',
     falcon_gateway: 'Falcon AI Gateway',
+    openrouter: 'OpenRouter',
 };
 
 const API_KEY_HINTS = {
     default: 'Your key is saved locally in this browser for convenience.',
     falcon_gateway: 'Your Falcon AI Gateway API key. It is saved locally in this browser for convenience.',
+    openrouter: 'Your OpenRouter API key (starts with sk-or-). It is saved locally in this browser for convenience.',
 };
 
 const WELCOME_CARDS = {
@@ -996,8 +998,10 @@ function onProviderChange() {
     if (apiKeyHint) apiKeyHint.textContent = API_KEY_HINTS[provider] || API_KEY_HINTS.default;
     syncGatewayUrlField();
 
-    // Fetch models for the selected provider
-    fetchModels();
+    // Fetch models for the selected provider. A new provider starts on its
+    // own first (preferred) model rather than a name carried over from the
+    // last one; callers that restore a saved model select it afterwards.
+    fetchModels({ keepSelection: false });
 }
 
 /** The <model-name> part of a gateway <provider-slug>/<model-name> ID. */
@@ -1054,14 +1058,30 @@ function setModelHint(provider, data) {
         } else {
             text = 'Prefill only. Save your gateway key and refresh to load the gateway\'s own provider/model IDs.';
         }
+    } else if (provider === 'openrouter') {
+        const count = (data && data.models || []).length;
+        if (data && data.source === 'live') {
+            text = `Live from OpenRouter: ${count} models, preferred ones first. With the list open, type a vendor name to jump to it.`;
+        } else if (data && data.warning) {
+            text = `Could not read OpenRouter's catalogue (${data.warning}). Showing the short preferred list.`;
+        } else {
+            text = 'Showing the short preferred list. Refresh to load OpenRouter\'s full catalogue.';
+        }
     }
     modelHint.textContent = text;
     modelHint.classList.toggle('hidden', !text);
 }
 
-async function fetchModels() {
+// Overlapping fetches (page load fires two) must not race: only the most
+// recent request is allowed to rebuild the picker.
+let modelFetchSeq = 0;
+
+async function fetchModels(opts) {
     const provider = providerSelect.value;
-    const previous = modelSelect.value;
+    const seq = ++modelFetchSeq;
+    // Also used directly as a click handler, where `opts` is the event.
+    const keepSelection = !(opts && opts.keepSelection === false);
+    const previous = keepSelection ? modelSelect.value : '';
     refreshModelsBtn.classList.add('spinning');
 
     try {
@@ -1074,6 +1094,7 @@ async function fetchModels() {
         }
         const resp = await fetch(url);
         const data = await resp.json();
+        if (seq !== modelFetchSeq) return; // a newer request owns the picker
 
         modelSelect.innerHTML = '';
         const models = data.models || [];
@@ -1104,7 +1125,8 @@ async function fetchModels() {
     } catch (e) {
         console.warn('Could not fetch models:', e);
     } finally {
-        refreshModelsBtn.classList.remove('spinning');
+        // A superseded request leaves the spinner to the one still running.
+        if (seq === modelFetchSeq) refreshModelsBtn.classList.remove('spinning');
     }
 }
 

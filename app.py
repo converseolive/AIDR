@@ -703,6 +703,16 @@ DEFAULT_MODELS = {
     # The gateway proxies whatever the tenant has enabled. This tenant fronts
     # Gemini, so that's the prefill; the refresh button replaces it with the
     # gateway's live /models list whenever a key is saved.
+    # Shown first in the picker, ahead of OpenRouter's full live catalogue,
+    # and used on their own if the catalogue can't be reached.
+    "openrouter": [
+        "google/gemini-4-hydrogen",
+        "google/gemma-4-31b-it",
+        "google/gemma-4-26b-a4b-it",
+        "google/gemma-3-27b-it",
+        "google/gemma-3-12b-it",
+        "google/gemma-3-4b-it",
+    ],
     "falcon_gateway": [
         "gemini-4-hydrogen",
         "gemma-4-31b-it",
@@ -1162,7 +1172,7 @@ def _openai_client(api_key, base_url=None):
     )
 
 
-def call_openai(messages, api_key, model, base_url=None):
+def call_openai(messages, api_key, model, base_url=None, max_tokens=4096):
     """Call OpenAI Chat Completions API. Returns (text, usage_dict)."""
     client = _openai_client(api_key, base_url)
 
@@ -1173,7 +1183,7 @@ def call_openai(messages, api_key, model, base_url=None):
     )
     try:
         response = client.chat.completions.create(
-            model=model, messages=messages, **{limit_kwarg: 4096}
+            model=model, messages=messages, **{limit_kwarg: max_tokens}
         )
     except Exception as e:
         # Reasoning-era models reject `max_tokens`; older ones reject
@@ -1185,11 +1195,30 @@ def call_openai(messages, api_key, model, base_url=None):
             else "max_completion_tokens"
         )
         response = client.chat.completions.create(
-            model=model, messages=messages, **{other: 4096}
+            model=model, messages=messages, **{other: max_tokens}
+        )
+
+    # Compatible services (OpenRouter, gateways) can answer 200 with an error
+    # body and no choices, or with a choice that carries no text. Say what
+    # happened instead of failing later on a None.
+    choices = getattr(response, "choices", None)
+    if not choices:
+        err = getattr(response, "error", None)
+        detail = err.get("message") if isinstance(err, dict) else err
+        raise ValueError(
+            f"The provider returned no completion for {model}"
+            + (f": {detail}" if detail else ".")
+        )
+    text = choices[0].message.content
+    if not text:
+        reason = getattr(choices[0], "finish_reason", None) or "unknown"
+        raise ValueError(
+            f"{model} returned no text (finish_reason: {reason}). "
+            "The reply may have hit the token limit, or the model declined."
         )
 
     usage = getattr(response, "usage", None)
-    return response.choices[0].message.content, usage_summary(
+    return text, usage_summary(
         model,
         getattr(usage, "prompt_tokens", 0),
         getattr(usage, "completion_tokens", 0),
@@ -1630,6 +1659,62 @@ def gateway_block_details(exc):
     }
 
 
+# ---------------------------------------------------------------------------
+# OpenRouter
+#
+# One key, many vendors. It speaks OpenAI Chat Completions at /api/v1 and
+# addresses models as <vendor>/<model>, optionally with a :variant suffix.
+# Its model catalogue is public, so the picker never needs the key.
+# ---------------------------------------------------------------------------
+OPENROUTER_BASE_URL = os.getenv(
+    "OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"
+).rstrip("/")
+
+
+_OPENROUTER_MODELS_CACHE = {}   # base_url -> (fetched_at, [ids])
+_OPENROUTER_MODELS_TTL = 600    # seconds
+
+
+def call_openrouter(messages, api_key, model):
+    """Chat Completions through OpenRouter. Returns (text, usage_dict)."""
+    # Many of the models behind it reason by default and spend output tokens
+    # doing so, so leave more headroom than the plain OpenAI default.
+    return call_openai(
+        messages, api_key, model, base_url=OPENROUTER_BASE_URL, max_tokens=8192
+    )
+
+
+def openrouter_model_ids():
+    """
+    Chat-capable model IDs from OpenRouter's public catalogue.
+
+    No key is sent: the endpoint doesn't need one, and the key in the session
+    may belong to whichever provider was selected before this one.
+    """
+    # The catalogue is about a megabyte and changes rarely; the picker asks
+    # for it several times in a row, so keep it for a few minutes.
+    cached = _OPENROUTER_MODELS_CACHE.get(OPENROUTER_BASE_URL)
+    if cached and time.time() - cached[0] < _OPENROUTER_MODELS_TTL:
+        return cached[1]
+
+    import requests as req
+    resp = req.get(f"{OPENROUTER_BASE_URL}/models", timeout=15)
+    resp.raise_for_status()
+    ids = []
+    for row in resp.json().get("data") or []:
+        model_id = (row or {}).get("id") or ""
+        if not model_id or model_id.endswith(":batch"):
+            continue  # batch variants aren't served on the chat endpoint
+        outputs = ((row.get("architecture") or {}).get("output_modalities")) or ["text"]
+        if "text" not in outputs:
+            continue
+        ids.append(model_id)
+    # Rolling aliases ("~vendor/model-latest") sort after the pinned IDs.
+    ids = sorted(dict.fromkeys(ids), key=lambda i: (i.startswith("~"), i))
+    _OPENROUTER_MODELS_CACHE[OPENROUTER_BASE_URL] = (time.time(), ids)
+    return ids
+
+
 # Provider dispatcher
 PROVIDERS = {
     "openai": call_openai,
@@ -1637,6 +1722,7 @@ PROVIDERS = {
     "gemini": call_gemini,
     "ollama": call_ollama,
     "falcon_gateway": call_falcon_gateway,
+    "openrouter": call_openrouter,
 }
 
 
@@ -1890,7 +1976,11 @@ _LIVE_MODEL_FETCHERS = {
     "anthropic": _live_anthropic_models,
     "gemini": _live_gemma_models,
     "falcon_gateway": _live_falcon_gateway_models,
+    "openrouter": lambda _api_key: openrouter_model_ids(),
 }
+
+# Providers whose model catalogue is public, so it is read without a key.
+_KEYLESS_MODEL_LISTS = {"openrouter"}
 
 
 @app.route("/api/models", methods=["GET"])
@@ -1930,7 +2020,7 @@ def get_models():
     api_key = session.get("api_key", "")
     fetcher = _LIVE_MODEL_FETCHERS.get(provider)
 
-    if api_key and fetcher:
+    if fetcher and (api_key or provider in _KEYLESS_MODEL_LISTS):
         try:
             live = fetcher(api_key)
             if live:

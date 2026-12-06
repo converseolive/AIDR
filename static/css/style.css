@@ -1780,6 +1780,14 @@ body.light-mode .activity-count { color: #fff; }
 
 .model-select-wrapper .settings-select {
     flex: 1;
+    /* A select is as wide as its longest option by default. Long model IDs
+       must not push the refresh button out of the panel. */
+    min-width: 0;
+    text-overflow: ellipsis;
+}
+
+.refresh-models-btn {
+    flex-shrink: 0;
 }
 
 .refresh-models-btn {
