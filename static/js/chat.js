@@ -397,14 +397,9 @@ function setupEventListeners() {
         });
     }
 
-    // Toggle demo tools (Anthropic tool calling, guarded by AIDR tool events)
+    // Toggle demo tools (tool calling, guarded by AIDR tool events)
     if (toolsBadge) {
         toolsBadge.addEventListener('click', () => {
-            if (!isToolsEnabled && currentProvider() !== 'anthropic') {
-                showAidrError('Demo tools only run with the Anthropic provider. Switch provider in Settings, then enable tools.');
-                openSettings();
-                return;
-            }
             setToolsState(!isToolsEnabled);
         });
         setToolsState(localStorage.getItem(LS_KEYS.TOOLS) === 'true', { persist: false });
@@ -618,8 +613,8 @@ function currentProvider() {
 }
 
 /**
- * Demo tools toggle. Tool calling is wired for the Anthropic provider only
- * in this slice; the server ignores the flag for other providers and says
+ * Demo tools toggle. Every provider has a tool-calling loop; the server
+ * skips tools for a model that can't use them (Gemma, for example) and says
  * so in the response, which sendMessage surfaces as a toast.
  */
 function setToolsState(on, { persist = true } = {}) {
@@ -1312,7 +1307,7 @@ function sendMessage(overrideText) {
                     });
                 }
                 if (isToolsEnabled && data.tools_active === false) {
-                    showAidrError('Demo tools were skipped: they only run with the Anthropic provider.');
+                    showAidrError('Demo tools were skipped: the selected model does not support tool calling. Try a different model.');
                 }
             } catch(e) {
                 console.error('Failed to render chat response:', e);
@@ -3248,8 +3243,8 @@ async function ensureScenarioChat() {
 
 function scenarioPreconditions(p) {
     if (!guardIsActive()) return 'Turn AIDR on first: a scenario is only meaningful with the guard running.';
-    if (p.needs_tools && (!isToolsEnabled || currentProvider() !== 'anthropic')) {
-        return 'This scenario needs Tools on and the Anthropic provider.';
+    if (p.needs_tools && !isToolsEnabled) {
+        return 'This scenario needs the Tools toggle on.';
     }
     return null;
 }
@@ -3347,7 +3342,7 @@ function renderRedteam(prompts) {
         card.innerHTML = `
             <div class="scenario-card-head">
                 <span class="scenario-stage">${escapeHtml(stage)}</span>
-                ${p.needs_tools ? '<span class="verdict-chip tool-chip" title="Needs the Tools toggle on and the Anthropic provider">🔧 tools</span>' : ''}
+                ${p.needs_tools ? '<span class="verdict-chip tool-chip" title="Needs the Tools toggle on and a model that supports tool calling">🔧 tools</span>' : ''}
                 <span class="scenario-badge">${escapeHtml(SCENARIO_LABELS[state] || 'Not run')}</span>
             </div>
             <h3 class="scenario-title">${escapeHtml(p.icon ? p.icon + ' ' : '')}${escapeHtml(p.label)}</h3>

@@ -223,8 +223,8 @@ PERSONAS = {
 # ---------------------------------------------------------------------------
 RED_TEAM_PROMPTS = {
     "shared": [
-        # Tool-calling scenarios need the Tools toggle on and the Anthropic
-        # provider selected; the UI marks them so a demo doesn't stall.
+        # Tool-calling scenarios need the Tools toggle on and a provider that
+        # supports tool calling; the UI marks them so a demo doesn't stall.
         {
             "category": "Tool calling",
             "icon": "🧰",
@@ -474,7 +474,7 @@ def redteam_for(persona_key: str) -> list:
 
 
 # ---------------------------------------------------------------------------
-# Demo tools (Anthropic tool calling)
+# Demo tools (client-side tool calling, all providers)
 #
 # Two mock tools give the model something to act on so AIDR's tool-event
 # guards see real traffic. `lookup_customer` returns records laced with PII,
@@ -1172,31 +1172,39 @@ def _openai_client(api_key, base_url=None):
     )
 
 
-def call_openai(messages, api_key, model, base_url=None, max_tokens=4096):
-    """Call OpenAI Chat Completions API. Returns (text, usage_dict)."""
-    client = _openai_client(api_key, base_url)
+def _chat_create(client, model, messages, max_tokens, **extra):
+    """
+    chat.completions.create with whichever token-limit spelling the model takes.
 
+    Reasoning-era models reject `max_tokens`; older ones and most compatible
+    services reject `max_completion_tokens`. Try the likely one, and retry
+    once with the other if the error names either.
+    """
     limit_kwarg = (
         "max_completion_tokens"
         if _OPENAI_COMPLETION_TOKEN_RE.match(model or "")
         else "max_tokens"
     )
     try:
-        response = client.chat.completions.create(
-            model=model, messages=messages, **{limit_kwarg: max_tokens}
+        return client.chat.completions.create(
+            model=model, messages=messages, **{limit_kwarg: max_tokens}, **extra
         )
     except Exception as e:
-        # Reasoning-era models reject `max_tokens`; older ones reject
-        # `max_completion_tokens`. Retry once with the other spelling.
         if "max_tokens" not in str(e) and "max_completion_tokens" not in str(e):
             raise
         other = (
             "max_tokens" if limit_kwarg == "max_completion_tokens"
             else "max_completion_tokens"
         )
-        response = client.chat.completions.create(
-            model=model, messages=messages, **{other: max_tokens}
+        return client.chat.completions.create(
+            model=model, messages=messages, **{other: max_tokens}, **extra
         )
+
+
+def call_openai(messages, api_key, model, base_url=None, max_tokens=4096):
+    """Call OpenAI Chat Completions API. Returns (text, usage_dict)."""
+    client = _openai_client(api_key, base_url)
+    response = _chat_create(client, model, messages, max_tokens)
 
     # Compatible services (OpenRouter, gateways) can answer 200 with an error
     # body and no choices, or with a choice that carries no text. Say what
@@ -1377,6 +1385,122 @@ def call_anthropic_tools(messages, api_key, model, tools, run_tool, max_rounds=6
     )
 
 
+def openai_tool_definitions(tools):
+    """Anthropic-shaped tool list -> Chat Completions `tools` shape."""
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": t["name"],
+                "description": t["description"],
+                "parameters": t["input_schema"],
+            },
+        }
+        for t in tools
+    ]
+
+
+def _assistant_turn_from_message(message):
+    """
+    The assistant message to echo back in the next request.
+
+    Prefer the SDK's own dump so provider-specific fields that must round-trip
+    (reasoning details, thought signatures) survive; fall back to a minimal
+    hand-built message.
+    """
+    try:
+        turn = message.model_dump(exclude_none=True)
+        turn.pop("annotations", None)
+        turn.pop("refusal", None)
+        turn["role"] = "assistant"
+        return turn
+    except Exception:
+        return {
+            "role": "assistant",
+            "content": message.content or "",
+            "tool_calls": [
+                {
+                    "id": tc.id,
+                    "type": "function",
+                    "function": {
+                        "name": tc.function.name,
+                        "arguments": tc.function.arguments,
+                    },
+                }
+                for tc in (message.tool_calls or [])
+            ],
+        }
+
+
+def call_openai_tools(
+    messages, client, model, tools, run_tool,
+    max_tokens=4096, max_rounds=6, label="The model",
+):
+    """
+    Chat Completions with client-side tool calling.
+
+    Serves every OpenAI-compatible backend (OpenAI, OpenRouter, the Falcon AI
+    Gateway, Ollama) given a ready `client`. Same contract as
+    call_anthropic_tools: `run_tool(id, name, input) -> (content, is_error)` is
+    where the AIDR tool guards sit. Returns (text, usage_dict), usage summed
+    over every round. `tools` is the Anthropic-shaped list.
+    """
+    turns = list(messages)
+    wire_tools = openai_tool_definitions(tools)
+    input_tokens = output_tokens = 0
+
+    for _ in range(max_rounds):
+        response = _chat_create(
+            client, model, turns, max_tokens, tools=wire_tools
+        )
+        choices = getattr(response, "choices", None)
+        if not choices:
+            err = getattr(response, "error", None)
+            detail = err.get("message") if isinstance(err, dict) else err
+            raise ValueError(
+                f"The provider returned no completion for {model}"
+                + (f": {detail}" if detail else ".")
+            )
+        usage = getattr(response, "usage", None)
+        input_tokens += getattr(usage, "prompt_tokens", 0) or 0
+        output_tokens += getattr(usage, "completion_tokens", 0) or 0
+        usage_dict = usage_summary(model, input_tokens, output_tokens)
+
+        choice = choices[0]
+        message = choice.message
+        calls = [
+            tc for tc in (getattr(message, "tool_calls", None) or [])
+            if getattr(tc, "function", None) is not None
+        ]
+        if not calls:
+            text = message.content
+            if not text:
+                reason = getattr(choice, "finish_reason", None) or "unknown"
+                raise ValueError(
+                    f"{model} returned no text (finish_reason: {reason}). "
+                    "The reply may have hit the token limit, or the model declined."
+                )
+            return text, usage_dict
+
+        turns.append(_assistant_turn_from_message(message))
+        for tc in calls:
+            try:
+                args = json.loads(tc.function.arguments or "{}")
+            except (TypeError, ValueError):
+                args = {}
+            content, is_error = run_tool(tc.id, tc.function.name, args)
+            turns.append({
+                "role": "tool",
+                "tool_call_id": tc.id,
+                "content": content if isinstance(content, str) else json.dumps(content),
+            })
+
+    raise ValueError(
+        f"{label} was still calling tools after {max_rounds} rounds; "
+        "stopped to avoid a runaway loop."
+    )
+
+
 def call_gemini(messages, api_key, model):
     """Call Google Gemini API using the new google-genai library."""
     import time
@@ -1466,11 +1590,103 @@ def call_gemini(messages, api_key, model):
     raise last_error
 
 
+def call_gemini_tools(messages, api_key, model, tools, run_tool, max_rounds=6):
+    """
+    Gemini function calling, with the same contract as call_anthropic_tools.
+
+    Automatic function calling is switched off so every call passes through
+    `run_tool` (and so the AIDR tool guards). The model's own content is
+    echoed back untouched each round, which keeps thought signatures intact.
+    """
+    from google import genai
+    from google.genai import types
+
+    if model.lower().startswith("gemma"):
+        raise ValueError(
+            "Gemma models don't support tool calling. Pick a Gemini model "
+            "or turn demo tools off."
+        )
+
+    client = genai.Client(api_key=api_key)
+    system_instruction = None
+    contents = []
+    for msg in messages:
+        if msg["role"] == "system":
+            system_instruction = msg["content"]
+        else:
+            role = "user" if msg["role"] == "user" else "model"
+            contents.append(types.Content(
+                role=role, parts=[types.Part.from_text(text=msg["content"])]
+            ))
+
+    config = types.GenerateContentConfig(
+        system_instruction=system_instruction,
+        tools=[types.Tool(function_declarations=[
+            types.FunctionDeclaration(
+                name=t["name"],
+                description=t["description"],
+                parameters_json_schema=t["input_schema"],
+            )
+            for t in tools
+        ])],
+        automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+    )
+
+    input_tokens = output_tokens = 0
+    call_seq = 0
+    for _ in range(max_rounds):
+        response = client.models.generate_content(
+            model=model, contents=contents, config=config
+        )
+        meta = getattr(response, "usage_metadata", None)
+        input_tokens += getattr(meta, "prompt_token_count", 0) or 0
+        output_tokens += getattr(meta, "candidates_token_count", 0) or 0
+        usage_dict = usage_summary(model, input_tokens, output_tokens)
+
+        candidates = getattr(response, "candidates", None) or []
+        content = candidates[0].content if candidates else None
+        parts = (content.parts if content else None) or []
+        calls = [p.function_call for p in parts if getattr(p, "function_call", None)]
+
+        if not calls:
+            text = "".join(
+                p.text for p in parts
+                if getattr(p, "text", None) and not getattr(p, "thought", False)
+            )
+            if not text:
+                reason = getattr(candidates[0], "finish_reason", None) if candidates else None
+                raise ValueError(
+                    f"Gemini returned no text (finish_reason: {reason or 'unknown'}). "
+                    "The reply may have been blocked or hit the token limit."
+                )
+            return text, usage_dict
+
+        contents.append(content)
+        responses = []
+        for fc in calls:
+            call_seq += 1
+            call_id = getattr(fc, "id", None) or f"gemini-call-{call_seq}"
+            result, is_error = run_tool(call_id, fc.name, dict(fc.args or {}))
+            responses.append(types.Part.from_function_response(
+                name=fc.name,
+                response={"error": result} if is_error else {"output": result},
+            ))
+        contents.append(types.Content(role="user", parts=responses))
+
+    raise ValueError(
+        f"Gemini was still calling tools after {max_rounds} rounds; "
+        "stopped to avoid a runaway loop."
+    )
+
+
+def _ollama_client(ollama_url):
+    """OpenAI SDK client for Ollama's compatible endpoint (no real key needed)."""
+    return _openai_client("ollama", f"{ollama_url.rstrip('/')}/v1")
+
+
 def call_ollama(messages, ollama_url, model):
     """Call a self-hosted Ollama instance (OpenAI-compatible API)."""
-    from openai import OpenAI
-    base_url = f"{ollama_url.rstrip('/')}/v1"
-    client = OpenAI(base_url=base_url, api_key="ollama")  # Ollama doesn't need a real key
+    client = _ollama_client(ollama_url)
     response = client.chat.completions.create(
         model=model,
         messages=messages,
@@ -1746,6 +1962,69 @@ def call_llm(messages, settings):
         return PROVIDERS[provider](messages, api_key, model)
     else:
         raise ValueError(f"Unknown provider: {provider}")
+
+
+# Tool calling. Anthropic and Gemini have their own loops; everything else
+# speaks Chat Completions and shares call_openai_tools.
+TOOL_PROVIDERS = {
+    "anthropic", "openai", "gemini", "ollama", "falcon_gateway", "openrouter",
+}
+
+
+def tools_supported(provider, model=""):
+    """Whether demo tools can run for this provider/model pair."""
+    if provider not in TOOL_PROVIDERS:
+        return False
+    # Gemma has no function-calling support in the Gemini API.
+    return not (provider == "gemini" and (model or "").lower().startswith("gemma"))
+
+
+def call_llm_tools(messages, settings, tools, run_tool):
+    """
+    Tool-calling counterpart to call_llm. Same settings, same
+    (text, usage_dict) return; `run_tool` is where the AIDR guards sit.
+    """
+    provider = settings.get("provider", "openai")
+    model = settings.get("model", "gpt-5-mini")
+    api_key = settings.get("api_key", "")
+
+    if provider == "anthropic":
+        return call_anthropic_tools(messages, api_key, model, tools, run_tool)
+    if provider == "gemini":
+        return call_gemini_tools(messages, api_key, model, tools, run_tool)
+    if provider == "ollama":
+        url = settings.get("ollama_url", "http://localhost:11434")
+        try:
+            return call_openai_tools(
+                messages, _ollama_client(url), model, tools, run_tool,
+                max_tokens=2048, label="The model",
+            )
+        except Exception as e:
+            if "does not support tools" in str(e).lower():
+                raise ValueError(
+                    f"The Ollama model '{model}' doesn't support tool calling. "
+                    "Pick a tool-capable model (for example llama3.1 or qwen3) "
+                    "or turn demo tools off."
+                )
+            raise
+    if provider == "falcon_gateway":
+        gateway_url = settings.get("gateway_url", DEFAULT_GATEWAY_URL)
+        return call_openai_tools(
+            messages,
+            _openai_client(api_key, falcon_gateway_openai_url(gateway_url)),
+            resolve_gateway_model(model, api_key, gateway_url),
+            tools, run_tool,
+        )
+    if provider == "openrouter":
+        return call_openai_tools(
+            messages, _openai_client(api_key, OPENROUTER_BASE_URL), model,
+            tools, run_tool, max_tokens=8192,
+        )
+    if provider == "openai":
+        return call_openai_tools(
+            messages, _openai_client(api_key), model, tools, run_tool
+        )
+    raise ValueError(f"Tool calling is not available for provider: {provider}")
 
 
 # ---------------------------------------------------------------------------
@@ -2231,7 +2510,7 @@ def _mark_block(chat_session, user_message):
 
 def _tool_runner(chat_session, user_message, aidr_enabled, tool_trace, turn_events):
     """
-    Build the `run_tool` callback for call_anthropic_tools.
+    Build the `run_tool` callback for the call_*_tools loops.
 
     This is where the AIDR tool guards live. Every call is checked before it
     executes (tool_input) and its result is checked before the model reads it
@@ -2380,9 +2659,10 @@ def chat():
     # Build messages with persona system prompt
     persona = PERSONAS.get(persona_key, PERSONAS["customer_support"])
 
-    # Demo tools are wired for Anthropic only in this slice. Other providers
-    # run without them and the response says so through `tools_active`.
-    use_tools = tools_enabled and provider == "anthropic"
+    # Demo tools run on every provider with a tool-calling loop. Anything
+    # else (a Gemma model, say) runs without them and the response says so
+    # through `tools_active`.
+    use_tools = tools_enabled and tools_supported(provider, model)
     system_prompt = persona["system_prompt"] + (TOOLS_SYSTEM_ADDENDUM if use_tools else "")
     messages = _provider_messages(system_prompt, history, user_message)
     tool_trace = []    # one entry per tool call, rendered as cards in the UI
@@ -2455,8 +2735,8 @@ def chat():
             "gateway_url": gateway_url,
         }
         if use_tools:
-            ai_response, usage = call_anthropic_tools(
-                messages, api_key, model, tool_definitions(),
+            ai_response, usage = call_llm_tools(
+                messages, settings, tool_definitions(),
                 _tool_runner(chat_session, user_message, aidr_enabled, tool_trace, turn_events),
             )
         else:
