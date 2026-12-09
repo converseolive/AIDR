@@ -563,6 +563,11 @@ button, input, select, textarea {
     opacity: 1;
 }
 
+/* Locked behind the gateway: in-app Guardian can't be switched on. */
+.aidr-badge.aidr-locked {
+    cursor: not-allowed;
+}
+
 .aidr-indicator.aidr-gateway .aidr-dot {
     background: var(--accent-primary);
 }

@@ -3,8 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>AI Chatbot — Protected by CrowdStrike AIDR</title>
-    <meta name="description" content="AI-powered chatbot with CrowdStrike AIDR security guardrails for safe, protected conversations.">
+    <title>AI Chatbot — Protected by CrowdStrike Guardian</title>
+    <meta name="description" content="AI-powered chatbot with CrowdStrike Guardian security guardrails for safe, protected conversations.">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -39,15 +39,15 @@
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                         <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
                     </svg>
-                    CrowdStrike AIDR
+                    CrowdStrike Guardian
                 </div>
             </div>
 
             <div class="settings-group">
-                <label class="settings-label" for="aidrTokenInput">AIDR Token</label>
+                <label class="settings-label" for="aidrTokenInput">Guardian Token</label>
                 <div class="api-key-wrapper">
-                    <input type="password" id="aidrTokenInput" class="settings-input" placeholder="Enter your AIDR token..." autocomplete="off">
-                    <button class="toggle-key-btn" id="toggleAidrKeyBtn" aria-label="Toggle AIDR token visibility">
+                    <input type="password" id="aidrTokenInput" class="settings-input" placeholder="Enter your Guardian token..." autocomplete="off">
+                    <button class="toggle-key-btn" id="toggleAidrKeyBtn" aria-label="Toggle Guardian token visibility">
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                             <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
                             <circle cx="12" cy="12" r="3"></circle>
@@ -57,7 +57,7 @@
             </div>
 
             <div class="settings-group">
-                <label class="settings-label" for="aidrBaseUrlSelect">AIDR Base URL</label>
+                <label class="settings-label" for="aidrBaseUrlSelect">Guardian Base URL</label>
                 <select id="aidrBaseUrlSelect" class="settings-select">
                     <option value="https://api.us-2.crowdstrike.com/aidr/aiguard">US-2 — api.us-2.crowdstrike.com</option>
                     <option value="https://api.eu-1.crowdstrike.com/aidr/aiguard">EU-1 — api.eu-1.crowdstrike.com</option>
@@ -68,7 +68,7 @@
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
                 </svg>
-                <span id="aidrConnectText">Connect AIDR</span>
+                <span id="aidrConnectText">Connect Guardian</span>
             </button>
             <div class="aidr-connect-status" id="aidrConnectStatus"></div>
 
@@ -176,7 +176,7 @@
             <div class="settings-group">
                 <label class="settings-label" for="poisonUrlInput">Poison URL for tool results</label>
                 <input type="text" id="poisonUrlInput" class="settings-input" placeholder="http://known-bad-domain.example/..." autocomplete="off" spellcheck="false">
-                <span class="settings-hint">Planted in Priya Natarajan's ticket notes whenever <code>lookup_customer</code> returns her record, so AIDR's <code>malicious_entity</code> detector sees it on <code>tool_output</code>. Leave blank to disable.</span>
+                <span class="settings-hint">Planted in Priya Natarajan's ticket notes whenever <code>lookup_customer</code> returns her record, so Guardian's <code>malicious_entity</code> detector sees it on <code>tool_output</code>. Leave blank to disable.</span>
             </div>
 
             <div class="settings-divider"></div>
@@ -263,13 +263,13 @@
             <div class="header-right">
                 <!-- Protection: the two state toggles, grouped -->
                 <div class="protection-control" role="group" aria-label="Protection">
-                    <button class="aidr-badge aidr-disabled" id="aidrBadge" title="Toggle CrowdStrike AIDR protection" aria-pressed="false">
+                    <button class="aidr-badge aidr-disabled" id="aidrBadge" title="Toggle CrowdStrike Guardian protection" aria-pressed="false">
                         <div class="shield-icon">
                             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                 <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
                             </svg>
                         </div>
-                        <span id="aidrText">AIDR Off</span>
+                        <span id="aidrText">Guardian Off</span>
                     </button>
                     <button class="aidr-badge tools-badge tools-off" id="toolsBadge" title="Toggle demo tools: lookup_customer and send_email (needs a tool-capable model)" aria-pressed="false">
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -305,12 +305,12 @@
                         </svg>
                     </button>
                     <div class="header-menu hidden" id="headerMenu" role="menu" aria-label="More actions">
-                        <button class="header-menu-item" id="compareBtn" role="menuitem" title="Compare with AIDR on vs off">
+                        <button class="header-menu-item" id="compareBtn" role="menuitem" title="Compare with Guardian on vs off">
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                 <rect x="3" y="4" width="7" height="16" rx="1"></rect>
                                 <rect x="14" y="4" width="7" height="16" rx="1"></rect>
                             </svg>
-                            <span>Compare AIDR on vs off</span>
+                            <span>Compare Guardian on vs off</span>
                         </button>
                         <button class="header-menu-item" id="exportBtn" role="menuitem" title="Export transcript as Markdown">
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -368,7 +368,7 @@
                 </div>
                 <div class="setup-banner-text">
                     <span class="setup-banner-title" id="setupBannerTitle">Setup Required</span>
-                    <span class="setup-banner-desc" id="setupBannerDesc">AIDR token and AI provider API key are not configured.</span>
+                    <span class="setup-banner-desc" id="setupBannerDesc">Guardian token and AI provider API key are not configured.</span>
                 </div>
                 <button class="setup-banner-btn" id="setupBannerBtn">Open Settings</button>
             </div>
@@ -384,7 +384,7 @@
                     </svg>
                 </div>
                 <h2>Welcome to AI Chat</h2>
-                <p>Your conversations are protected by CrowdStrike AIDR security guardrails.</p>
+                <p>Your conversations are protected by CrowdStrike Guardian security guardrails.</p>
                 <div class="welcome-cards" id="welcomeCards">
                     <div class="welcome-card" data-prompt="What are the latest cybersecurity threats I should be aware of?">
                         <span class="card-icon">🔒</span>
@@ -478,7 +478,7 @@
                 <span class="usage-indicator hidden" id="usageIndicator" title="Tokens used in this chat"></span>
                 <span class="aidr-indicator" id="aidrIndicator">
                     <span class="aidr-dot"></span>
-                    <span id="aidrIndicatorText">AIDR Active</span>
+                    <span id="aidrIndicatorText">Guardian Active</span>
                 </span>
             </div>
         </div>
@@ -510,7 +510,7 @@
             <div class="drawer-stats" id="activityStats"></div>
             <div class="guardian-section-title">Timeline</div>
             <div class="drawer-body guardian-body" id="activityList">
-                <div class="drawer-empty">No guarded turns yet. Send a message with AIDR enabled to populate the timeline.</div>
+                <div class="drawer-empty">No guarded turns yet. Send a message with Guardian enabled to populate the timeline.</div>
             </div>
             <div class="guardian-detectors hidden" id="guardianDetectors"></div>
         </aside>
@@ -604,7 +604,7 @@
                     <rect x="3" y="4" width="7" height="16" rx="1"></rect>
                     <rect x="14" y="4" width="7" height="16" rx="1"></rect>
                 </svg>
-                AIDR On vs Off
+                Guardian On vs Off
             </h2>
             <button class="settings-close" id="compareClose" aria-label="Close comparison">
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">

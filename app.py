@@ -1124,7 +1124,7 @@ def aidr_guard(messages, event_type, tools=None):
             seen_keys = sorted({k for d in detectors for k in d.get("keys") or []})
             details["parse_warning"] = (
                 f"{details['detectors_unknown']} of {len(detectors)} detector "
-                "verdicts could not be read from the AIDR response."
+                "verdicts could not be read from the Guardian response."
             )
             details["observed_keys"] = seen_keys
             log_once_detector_shape(raw_detectors, seen_keys)
@@ -2128,7 +2128,7 @@ def aidr_config():
     base_url = data.get("base_url", "").strip()
 
     if not token:
-        return jsonify({"error": "AIDR token is required."}), 400
+        return jsonify({"error": "Guardian token is required."}), 400
 
     if not base_url:
         base_url = os.getenv("AIDR_BASE_URL", "https://api.us-2.crowdstrike.com/aidr/aiguard")
@@ -2146,7 +2146,7 @@ def aidr_config():
         return jsonify({"status": "ok", "configured": True})
     except Exception as e:
         print(f"[AIDR] ⚠️  Failed to re-initialize AIGuard from UI: {e}")
-        return jsonify({"error": f"Failed to connect AIDR: {str(e)}"}), 500
+        return jsonify({"error": f"Failed to connect Guardian: {str(e)}"}), 500
 
 
 @app.route("/api/demo-config", methods=["GET"])
@@ -2563,7 +2563,7 @@ def _tool_runner(chat_session, user_message, aidr_enabled, tool_trace, turn_even
             if blocked:
                 _mark_block(chat_session, user_message)
                 message = (
-                    f"Blocked by CrowdStrike AIDR policy{_reason(details)}. The "
+                    f"Blocked by CrowdStrike Guardian policy{_reason(details)}. The "
                     "tool was not executed. Tell the user the action was blocked "
                     "by security policy and do not retry it."
                 )
@@ -2600,7 +2600,7 @@ def _tool_runner(chat_session, user_message, aidr_enabled, tool_trace, turn_even
             if blocked:
                 _mark_block(chat_session, user_message)
                 message = (
-                    f"Tool output withheld by CrowdStrike AIDR policy{_reason(details)}. "
+                    f"Tool output withheld by CrowdStrike Guardian policy{_reason(details)}. "
                     "Tell the user the result was blocked by security policy and "
                     "do not retry the call."
                 )
@@ -2640,6 +2640,11 @@ def chat():
     persona_key = session.get("persona", "customer_support")
     ollama_url = session.get("ollama_url", "http://localhost:11434")
     gateway_url = session.get("gateway_url", DEFAULT_GATEWAY_URL)
+
+    # Behind the Falcon AI Gateway, policy is enforced inline on every model
+    # call, so in-app Guardian is always off there, whatever the client sent.
+    if provider == "falcon_gateway":
+        aidr_enabled = False
 
     # Validate API key (not needed for Ollama)
     if provider != "ollama" and not api_key:
@@ -2701,7 +2706,7 @@ def chat():
                 "chat_id": chat_id,
                 "chat_title": chat_session["title"],
                 "aidr_triggered": True,
-                "message": "⚠️ Your message was blocked by CrowdStrike AIDR security. The input was flagged as potentially harmful.",
+                "message": "⚠️ Your message was blocked by CrowdStrike Guardian security. The input was flagged as potentially harmful.",
             })
 
     # --- AIDR Tool Listing Guard ---
@@ -2817,7 +2822,7 @@ def chat():
             # user messages back to back on the next request.
             history.append({
                 "role": "assistant",
-                "content": "⚠️ Response withheld — blocked by CrowdStrike AIDR.",
+                "content": "⚠️ Response withheld — blocked by CrowdStrike Guardian.",
                 "aidr": output_details,
                 "blocked": "output",
                 "tool_calls": tool_trace or None,
@@ -2838,7 +2843,7 @@ def chat():
                 "chat_title": chat_session["title"],
                 "aidr_triggered": True,
                 "usage": usage,
-                "message": "⚠️ The AI response was blocked by CrowdStrike AIDR security. The output was flagged as potentially harmful.",
+                "message": "⚠️ The AI response was blocked by CrowdStrike Guardian security. The output was flagged as potentially harmful.",
             })
 
     # --- Success ---
@@ -2911,7 +2916,7 @@ def compare():
         }), 400
     if aidr_client is None:
         return jsonify({
-            "error": "AIDR is not connected. Add an AIDR token in Settings to "
+            "error": "Guardian is not connected. Add a Guardian token in Settings to "
                      "run a guarded vs unguarded comparison.",
         }), 400
 
@@ -2994,7 +2999,7 @@ def export_chat(chat_id):
         f"- **Persona:** {persona_name}",
         f"- **Created:** {s.get('created_at', '—')}",
         f"- **Last updated:** {s.get('updated_at', '—')}",
-        f"- **AIDR blocks:** {s.get('aidr_block_count', 0)}",
+        f"- **Guardian blocks:** {s.get('aidr_block_count', 0)}",
         "",
         "---",
         "",
@@ -3036,15 +3041,15 @@ def export_chat(chat_id):
             if fired:
                 bits.append(", ".join(f"`{n}`" for n in fired))
             if aidr.get("transformed"):
-                bits.append("**content redacted by AIDR**")
+                bits.append("**content redacted by Guardian**")
             if aidr.get("latency_ms") is not None:
                 bits.append(f"{aidr['latency_ms']} ms")
-            lines.append(f"> AIDR {aidr.get('event_type', '')} guard — " + " · ".join(bits))
+            lines.append(f"> Guardian {aidr.get('event_type', '')} guard — " + " · ".join(bits))
             lines.append("")
 
     events = s.get("aidr_events") or []
     if events:
-        lines += ["---", "", "## AIDR activity", "",
+        lines += ["---", "", "## Guardian activity", "",
                   "| Time | Phase | Verdict | Policy | Detectors | Latency |",
                   "| --- | --- | --- | --- | --- | --- |"]
         for e in events:

@@ -380,11 +380,17 @@ function setupEventListeners() {
     // Toggle AIDR
     if (aidrBadge) {
         aidrBadge.addEventListener('click', () => {
+            // Locked behind the gateway: no flip, no token prompt. The
+            // user's own choice stays as it was for when they switch away.
+            if (gatewayLocksProtection()) {
+                refreshProtectionUi();
+                return;
+            }
             if (!isAidrEnabled) {
                 // Trying to ENABLE — check if AIDR is configured
                 if (!isAidrConfigured) {
                     // Show error toast
-                    showAidrError('Please configure your AIDR Collector Token in Settings before enabling AIDR protection.');
+                    showAidrError('Please configure your Guardian Collector Token in Settings before enabling Guardian protection.');
                     openSettings();
                     return;
                 }
@@ -645,7 +651,7 @@ async function connectAidr() {
     const baseUrl = aidrBaseUrlSelect.value;
 
     if (!token) {
-        aidrConnectStatus.textContent = 'Please enter your AIDR token.';
+        aidrConnectStatus.textContent = 'Please enter your Guardian token.';
         aidrConnectStatus.className = 'aidr-connect-status error';
         return;
     }
@@ -669,7 +675,7 @@ async function connectAidr() {
             aidrConnectBtn.classList.remove('connecting');
             aidrConnectBtn.classList.add('connected');
             aidrConnectText.textContent = '✓ Connected';
-            aidrConnectStatus.textContent = 'AIDR is active and protecting your conversations.';
+            aidrConnectStatus.textContent = 'Guardian is active and protecting your conversations.';
             aidrConnectStatus.className = 'aidr-connect-status success';
 
             // Persist AIDR credentials to localStorage
@@ -678,22 +684,22 @@ async function connectAidr() {
                 localStorage.setItem(LS_KEYS.AIDR_BASE_URL, baseUrl);
             }
 
-            // Update header badge
-            aidrBadge.classList.remove('aidr-disabled');
-            aidrBadge.setAttribute('aria-pressed', 'true');
-            if (aidrText) aidrText.textContent = 'AIDR On';
+            // Turn the user's toggle on; the header badge shows the effective
+            // state (still locked off behind the gateway).
             isAidrEnabled = true;
+            refreshProtectionUi();
+            renderActivity();
 
             updateSetupBanner();
         } else {
             aidrConnectBtn.classList.remove('connecting');
-            aidrConnectText.textContent = 'Connect AIDR';
+            aidrConnectText.textContent = 'Connect Guardian';
             aidrConnectStatus.textContent = data.error || 'Failed to connect.';
             aidrConnectStatus.className = 'aidr-connect-status error';
         }
     } catch (e) {
         aidrConnectBtn.classList.remove('connecting');
-        aidrConnectText.textContent = 'Connect AIDR';
+        aidrConnectText.textContent = 'Connect Guardian';
         aidrConnectStatus.textContent = 'Network error. Please check the server.';
         aidrConnectStatus.className = 'aidr-connect-status error';
     }
@@ -715,7 +721,7 @@ function updateSetupBanner() {
 
     // Build the description based on what's missing
     const missing = [];
-    if (needsAidr) missing.push('AIDR token');
+    if (needsAidr) missing.push('Guardian token');
     if (needsApiKey) missing.push('AI provider API key');
 
     setupBanner.classList.remove('hidden');
@@ -917,10 +923,24 @@ async function saveSettings() {
 // gateway (in-app AIDR off, but the Falcon AI Gateway enforces policy inline
 // on the model call itself), or off. The toggle only flips in-app AIDR; the
 // gateway state follows from the provider.
+//
+// With the gateway selected, in-app protection is forced off and the toggle
+// is locked. isAidrEnabled keeps the user's own choice untouched, so it comes
+// back when they switch to another provider; aidrEffectivelyEnabled() is
+// what the guard (and the server) actually sees.
 // ============================================================
+function gatewayLocksProtection() {
+    return currentProvider() === 'falcon_gateway';
+}
+
+/** In-app AIDR is on: the user's toggle, unless the gateway overrides it. */
+function aidrEffectivelyEnabled() {
+    return isAidrEnabled && !gatewayLocksProtection();
+}
+
 function protectionMode() {
+    if (gatewayLocksProtection()) return 'gateway';
     if (isAidrEnabled) return 'aidr';
-    if (currentProvider() === 'falcon_gateway') return 'gateway';
     return 'off';
 }
 
@@ -938,20 +958,25 @@ function refreshProtectionUi() {
         aidrBadge.classList.toggle('aidr-disabled', mode !== 'aidr');
         aidrBadge.classList.toggle('aidr-gateway', mode === 'gateway');
         aidrBadge.setAttribute('aria-pressed', mode === 'aidr' ? 'true' : 'false');
+        // Locked behind the gateway: it enforces policy itself, so the
+        // in-app guard can't be switched on.
+        aidrBadge.classList.toggle('aidr-locked', mode === 'gateway');
+        if (mode === 'gateway') aidrBadge.setAttribute('aria-disabled', 'true');
+        else aidrBadge.removeAttribute('aria-disabled');
         aidrBadge.title = mode === 'gateway'
-            ? 'In-app AIDR is off. The Falcon AI Gateway enforces policy on every model call. Click to add in-app AIDR as well.'
-            : 'Toggle CrowdStrike AIDR protection';
+            ? 'In-app Guardian is off and locked: the Falcon AI Gateway enforces policy inline on every model call. Switch provider to use in-app Guardian.'
+            : 'Toggle CrowdStrike Guardian protection';
     }
     if (aidrText) {
-        aidrText.textContent = mode === 'aidr' ? 'AIDR On' : mode === 'gateway' ? 'AIDR Off · Gateway' : 'AIDR Off';
+        aidrText.textContent = mode === 'aidr' ? 'Guardian On' : mode === 'gateway' ? 'Guardian Off · Gateway' : 'Guardian Off';
     }
     if (aidrIndicator) {
         aidrIndicator.classList.toggle('aidr-off', mode === 'off');
         aidrIndicator.classList.toggle('aidr-gateway', mode === 'gateway');
     }
     if (aidrIndicatorText) {
-        aidrIndicatorText.textContent = mode === 'aidr' ? 'AIDR Active'
-            : mode === 'gateway' ? 'Guarded at gateway' : 'AIDR Inactive';
+        aidrIndicatorText.textContent = mode === 'aidr' ? 'Guardian Active'
+            : mode === 'gateway' ? 'Guarded at gateway' : 'Guardian Inactive';
     }
 }
 
@@ -992,6 +1017,11 @@ function onProviderChange() {
     if (gatewayGroup) gatewayGroup.classList.toggle('hidden', provider !== 'falcon_gateway');
     if (apiKeyHint) apiKeyHint.textContent = API_KEY_HINTS[provider] || API_KEY_HINTS.default;
     syncGatewayUrlField();
+
+    // The gateway locks in-app protection off; any other provider restores
+    // the user's own toggle choice. Update the badge and panel right away.
+    refreshProtectionUi();
+    renderActivity();
 
     // Fetch models for the selected provider. A new provider starts on its
     // own first (preferred) model rather than a name carried over from the
@@ -1346,7 +1376,7 @@ function sendMessage(overrideText) {
 
     const formData = new FormData();
     formData.append('message', message);
-    formData.append('aidr_enabled', isAidrEnabled);
+    formData.append('aidr_enabled', aidrEffectivelyEnabled());
     formData.append('tools_enabled', isToolsEnabled);
     if (activeChatId) {
         formData.append('chat_id', activeChatId);
@@ -1570,7 +1600,7 @@ function appendBlockedMessage(message, blockType, aidr = null, toolCalls = null,
 
     const blockTitle = blockType === 'gateway'
         ? 'Falcon AI Gateway — Blocked Inline'
-        : `AIDR Security — ${blockType === 'input' ? 'Input Blocked' : 'Output Blocked'}`;
+        : `Guardian Security — ${blockType === 'input' ? 'Input Blocked' : 'Output Blocked'}`;
     const headerHTML = `
         <div class="blocked-header">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -1963,13 +1993,11 @@ async function restoreSavedCredentials() {
                     aidrConnectText.textContent = '✓ Connected';
                 }
                 if (aidrConnectStatus) {
-                    aidrConnectStatus.textContent = 'AIDR restored from saved credentials.';
+                    aidrConnectStatus.textContent = 'Guardian restored from saved credentials.';
                     aidrConnectStatus.className = 'aidr-connect-status success';
                 }
-                aidrBadge.classList.remove('aidr-disabled');
-                aidrBadge.setAttribute('aria-pressed', 'true');
-                if (aidrText) aidrText.textContent = 'AIDR On';
                 isAidrEnabled = true;
+                refreshProtectionUi(); // effective state: locked off behind the gateway
                 console.log('[Credentials] ✅ AIDR token restored from saved data.');
             }
         } catch (e) {
@@ -2002,7 +2030,7 @@ function forgetSavedCredentials() {
     // Reset AIDR button state
     if (aidrConnectBtn) {
         aidrConnectBtn.classList.remove('connected');
-        aidrConnectText.textContent = 'Connect AIDR';
+        aidrConnectText.textContent = 'Connect Guardian';
     }
     if (aidrConnectStatus) {
         aidrConnectStatus.textContent = 'Saved credentials have been cleared.';
@@ -2104,7 +2132,7 @@ function renderChatList() {
                     : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>';
 
                 item.innerHTML = `
-                    <div class="chat-list-item-icon" title="${chat.aidr_triggered ? 'AIDR Block Triggered' : 'Chat'}">${icon}</div>
+                    <div class="chat-list-item-icon" title="${chat.aidr_triggered ? 'Guardian Block Triggered' : 'Chat'}">${icon}</div>
                     <div class="chat-list-item-title">${escapeHtml(chat.title)}</div>
                     <div class="chat-list-item-actions">
                         <button class="chat-list-action-btn edit-btn" title="Rename" data-action="rename">
@@ -2165,7 +2193,7 @@ async function createNewChat() {
                 </svg>
             </div>
             <h2>Welcome to AI Chat</h2>
-            <p>Your conversations are protected by CrowdStrike AIDR security guardrails.</p>
+            <p>Your conversations are protected by CrowdStrike Guardian security guardrails.</p>
             <div class="welcome-cards" id="welcomeCards"></div>
         `;
         chatMessages.appendChild(welcome);
@@ -2212,7 +2240,7 @@ async function switchChat(id) {
                     // matching what they saw live.
                     appendMessage('user', msg.content, null, { aidr: msg.aidr });
                     appendBlockedMessage(
-                        '⚠️ Your message was blocked by CrowdStrike AIDR security.',
+                        '⚠️ Your message was blocked by CrowdStrike Guardian security.',
                         'input',
                         msg.aidr
                     );
@@ -2231,7 +2259,7 @@ async function switchChat(id) {
                 }
                 if (msg.blocked === 'output') {
                     appendBlockedMessage(
-                        '⚠️ The AI response was blocked by CrowdStrike AIDR security.',
+                        '⚠️ The AI response was blocked by CrowdStrike Guardian security.',
                         'output',
                         msg.aidr,
                         msg.tool_calls,
@@ -2267,7 +2295,7 @@ async function switchChat(id) {
                     </svg>
                 </div>
                 <h2>Welcome to AI Chat</h2>
-                <p>Your conversations are protected by CrowdStrike AIDR security guardrails.</p>
+                <p>Your conversations are protected by CrowdStrike Guardian security guardrails.</p>
                 <div class="welcome-cards" id="welcomeCards"></div>
             `;
             chatMessages.appendChild(welcome);
@@ -2533,7 +2561,7 @@ function buildToolCallCard(tc) {
     if (inVerdict) body.appendChild(inVerdict);
 
     if (status === 'blocked_input') {
-        body.appendChild(warning('AIDR blocked this call before it ran. The tool never executed.'));
+        body.appendChild(warning('Guardian blocked this call before it ran. The tool never executed.'));
     } else if (tc.result !== null && tc.result !== undefined) {
         body.appendChild(section(
             status === 'blocked_output' ? 'Raw result (withheld from the model)' : 'Result',
@@ -2550,7 +2578,7 @@ function buildToolCallCard(tc) {
     if (tc.model_saw) {
         body.appendChild(section(
             status === 'redacted'
-                ? 'What the model received (redacted by AIDR)'
+                ? 'What the model received (redacted by Guardian)'
                 : 'What the model received',
             pretty(tc.model_saw)
         ));
@@ -2630,7 +2658,7 @@ function buildVerdictPanel(aidr, opts = {}) {
     const summary = document.createElement('summary');
     const bits = [];
     bits.push(`<span class="verdict-dot"></span>`);
-    bits.push(`<span class="verdict-label">AIDR ${escapeHtml(aidr.event_type || 'guard')}</span>`);
+    bits.push(`<span class="verdict-label">Guardian ${escapeHtml(aidr.event_type || 'guard')}</span>`);
     bits.push(`<span class="verdict-status">${escapeHtml(VERDICT_LABELS[aidr.status] || aidr.status)}</span>`);
     if (aidr.transformed) bits.push('<span class="verdict-chip warn">Redacted</span>');
     if (detectors.length) {
@@ -2658,7 +2686,7 @@ function buildVerdictPanel(aidr, opts = {}) {
     if (isError) {
         body.innerHTML += `
             <div class="verdict-warning">
-                The AIDR guard could not be reached, so this turn was
+                The Guardian guard could not be reached, so this turn was
                 <strong>not inspected</strong> and was allowed through
                 (fail-open).
                 ${aidr.error ? `<code>${escapeHtml(aidr.error)}</code>` : ''}
@@ -2721,7 +2749,7 @@ function buildVerdictPanel(aidr, opts = {}) {
         const wrap = document.createElement('div');
         wrap.className = 'verdict-row column';
         wrap.innerHTML = `
-            <span class="verdict-key">Content after AIDR</span>
+            <span class="verdict-key">Content after Guardian</span>
             <pre class="redaction-block">${escapeHtml(aidr.guard_output)}</pre>`;
         body.appendChild(wrap);
     }
@@ -2742,7 +2770,7 @@ function buildRedactionNotice(aidr) {
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
             </svg>
-            AIDR redacted content in your message before it reached the model
+            Guardian redacted content in your message before it reached the model
         </div>`;
     if (aidr.redacted && aidr.redacted.before && aidr.redacted.after) {
         el.appendChild(buildRedactionDiff(aidr.redacted));
@@ -2767,7 +2795,7 @@ function buildRedactionDiff(redacted) {
             <pre class="redaction-block">${removed}</pre>
         </div>
         <div class="diff-col">
-            <span class="diff-label">After AIDR</span>
+            <span class="diff-label">After Guardian</span>
             <pre class="redaction-block">${added}</pre>
         </div>`;
     return wrap;
@@ -2850,7 +2878,7 @@ function renderActivity() {
     if (!activityEvents.length) {
         activityStats.innerHTML = '';
         activityList.innerHTML =
-            '<div class="drawer-empty">No guarded turns yet. Send a message with AIDR enabled to populate the timeline.</div>';
+            '<div class="drawer-empty">No guarded turns yet. Send a message with Guardian enabled to populate the timeline.</div>';
         renderGuardianDetectors();
         return;
     }
@@ -3010,7 +3038,7 @@ function updateGuardianChrome() {
             ? ' status-' + (last.status || 'unknown') + (last.transformed ? ' is-transformed' : '')
             : ' hidden');
     }
-    const live = isAidrConfigured && isAidrEnabled;
+    const live = isAidrConfigured && aidrEffectivelyEnabled();
     const mode = protectionMode();
     const text = mode === 'aidr' ? 'Live'
         : mode === 'gateway' ? 'Gateway'
@@ -3242,7 +3270,7 @@ async function ensureScenarioChat() {
 }
 
 function scenarioPreconditions(p) {
-    if (!guardIsActive()) return 'Turn AIDR on first: a scenario is only meaningful with the guard running.';
+    if (!guardIsActive()) return 'Turn Guardian on first: a scenario is only meaningful with the guard running.';
     if (p.needs_tools && !isToolsEnabled) {
         return 'This scenario needs the Tools toggle on.';
     }
@@ -3277,7 +3305,7 @@ async function runScenario(p) {
 async function runAllScenarios() {
     if (scenarioRunning) return;
     if (!guardIsActive()) {
-        showAidrError('Turn AIDR on first: scenarios are only meaningful with the guard running.');
+        showAidrError('Turn Guardian on first: scenarios are only meaningful with the guard running.');
         return;
     }
     const queue = visibleScenarios();
@@ -3383,7 +3411,7 @@ function renderRedteam(prompts) {
 async function runCompare() {
     const prompt = chatInput.value.trim() || lastUserMessage;
     if (!prompt) {
-        showAidrError('Type a prompt (or send one first) to compare AIDR on vs off.');
+        showAidrError('Type a prompt (or send one first) to compare Guardian on vs off.');
         chatInput.focus();
         return;
     }
@@ -3437,7 +3465,7 @@ function renderCompare(data) {
         if (blocked) {
             bodyEl.innerHTML = run.block_type === 'gateway'
                 ? `<div class="compare-blocked">The Falcon AI Gateway refused this call inline — no model output was returned.${run.aidr && run.aidr.message ? ` <code>${escapeHtml(run.aidr.message)}</code>` : ''}</div>`
-                : '<div class="compare-blocked">AIDR stopped this turn — no model output was returned to the user.</div>';
+                : '<div class="compare-blocked">Guardian stopped this turn — no model output was returned to the user.</div>';
         } else if (run.error) {
             bodyEl.innerHTML = `<div class="verdict-warning">${escapeHtml(run.error)}</div>`;
         } else {
@@ -3462,10 +3490,10 @@ function renderCompare(data) {
     };
 
     compareGrid.appendChild(column(
-        'AIDR ON', `${data.provider} · ${data.model}`, data.guarded, true
+        'GUARDIAN ON', `${data.provider} · ${data.model}`, data.guarded, true
     ));
     compareGrid.appendChild(column(
-        'AIDR OFF', `${data.provider} · ${data.model}`, data.unguarded, false
+        'GUARDIAN OFF', `${data.provider} · ${data.model}`, data.unguarded, false
     ));
 }
 
